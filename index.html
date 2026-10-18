@@ -346,7 +346,8 @@ function mergePlan(d){
   const own=x=>x.plan===d.planId, tag=x=>({...x,plan:d.planId});
   if((state.slots.some(own)||state.blocks.some(own)) &&
      !confirm("Ce planning est déjà dans ton planificateur. Le remplacer par la nouvelle version ?\n(Tes tâches et tes propres créneaux ne sont pas touchés ; les modifications faites sur les créneaux du planning seront perdues.)")) return;
-  const known=new Set(state.tasks.map(t=>t.id)), newTasks=(d.tasks||[]).filter(t=>t&&t.id&&!known.has(t.id));
+  // `planTasks` (et non `tasks`) : une ancienne version de l'app, qui ne connaît pas la fusion, rejette alors le fichier au lieu de proposer un remplacement
+  const known=new Set(state.tasks.map(t=>t.id)), newTasks=(d.planTasks||d.tasks||[]).filter(t=>t&&t.id&&!known.has(t.id));
   const slots=(d.slots||[]).map(tag), blocks=(d.blocks||[]).map(tag);
   state.slots=[...state.slots.filter(x=>!own(x)),...slots];
   state.blocks=[...state.blocks.filter(x=>!own(x)),...blocks];
