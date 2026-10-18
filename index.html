@@ -340,6 +340,21 @@ function exportBackup(){
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),1000); flashSaved();
 }
+// Import « planning » : fusionne sans rien écraser. Les créneaux / événements du planning portent l'étiquette `plan` ;
+// réimporter la même version du planning remplace uniquement ceux-là. Tâches : ajoutées si leur id est inconnu.
+function mergePlan(d){
+  const own=x=>x.plan===d.planId, tag=x=>({...x,plan:d.planId});
+  if((state.slots.some(own)||state.blocks.some(own)) &&
+     !confirm("Ce planning est déjà dans ton planificateur. Le remplacer par la nouvelle version ?\n(Tes tâches et tes propres créneaux ne sont pas touchés ; les modifications faites sur les créneaux du planning seront perdues.)")) return;
+  const known=new Set(state.tasks.map(t=>t.id)), newTasks=(d.tasks||[]).filter(t=>t&&t.id&&!known.has(t.id));
+  const slots=(d.slots||[]).map(tag), blocks=(d.blocks||[]).map(tag);
+  state.slots=[...state.slots.filter(x=>!own(x)),...slots];
+  state.blocks=[...state.blocks.filter(x=>!own(x)),...blocks];
+  state.tasks=[...state.tasks,...newTasks];
+  for(const k in (d.cats||{})) if(state.cats[k]==null) state.cats[k]=d.cats[k];   // ne change jamais une couleur existante
+  commit();
+  alert(`Planning « ${d.planName||d.planId} » importé :\n${slots.length} créneaux, ${blocks.length} événement(s), ${newTasks.length} nouvelle(s) tâche(s).`);
+}
 function importBackup(){
   const inp=document.createElement("input"); inp.type="file"; inp.accept="application/json,.json";
   inp.addEventListener("change",()=>{
@@ -347,6 +362,7 @@ function importBackup(){
     const rd=new FileReader();
     rd.onload=()=>{
       let d; try{ d=JSON.parse(rd.result); }catch(err){ alert("Fichier illisible : "+err.message); return; }
+      if(d&&d.merge&&d.planId&&Array.isArray(d.slots)){ mergePlan(d); return; }
       if(!d||typeof d!=="object"||!Array.isArray(d.tasks)){ alert("Ce fichier n'est pas une sauvegarde valide."); return; }
       if(state.tasks.length && !confirm("Remplacer les données actuelles par cette sauvegarde ?")) return;
       state={...state, tasks:d.tasks||[], blocks:d.blocks||[], slots:d.slots||[],
@@ -592,7 +608,7 @@ function slotLink(s){
   const b=state.blocks.find(x=>x.id===s.blockId), tk=state.tasks.find(x=>x.id===s.taskId);
   return b?b.nom:tk?"◆ "+tk.nom:"";
 }
-function newSlotData(date,start,end){ return {id:uid(),nom:"",date,start,end,cat:"",blockId:"",taskId:"",recur:null}; }
+function newSlotData(date,start,end){ return {id:uid(),nom:"",date,start,end,cat:"",note:"",blockId:"",taskId:"",recur:null}; }
 function openNewSlot(startD,endD){
   modal={kind:"slot",isNew:true,data:newSlotData(iso(startD),hm(startD),iso(endD)===iso(startD)?hm(endD):"23:59")}; render();
 }
@@ -601,7 +617,7 @@ function openNewSlot(startD,endD){
 function fcEvents(info,success){
   const evs=[], rs=info.start, re=info.end;
   state.slots.forEach(s=>{
-    const props={kind:"slot",slotId:s.id,c:slotColor(s),link:slotLink(s)}, r=s.recur;
+    const props={kind:"slot",slotId:s.id,c:slotColor(s),link:slotLink(s),note:s.note||""}, r=s.recur;
     if(r && r.days && r.days.length){
       const first=parseISO(s.date), until=r.until?parseISO(r.until):null, ex=r.except||[];
       for(let d=new Date(rs.getFullYear(),rs.getMonth(),rs.getDate()); d<re; d=addDays(d,1)){
@@ -672,6 +688,7 @@ function fcOptions(){ return {
   initialView:fcView, initialDate:new Date(),
   views:{ timeGrid3:{type:"timeGrid",duration:{days:3}} },
   allDayText:"Journée", nowIndicator:true, scrollTime:fcScrollTime(),
+  slotMinTime:"06:00:00", slotMaxTime:"24:00:00",   // la nuit (0 h-6 h) n'encombre plus la grille
   slotDuration:"00:30:00", slotLabelInterval:"01:00",
   slotLabelFormat:{hour:"2-digit",minute:"2-digit",hour12:false},
   eventTimeFormat:{hour:"2-digit",minute:"2-digit",hour12:false},
@@ -681,7 +698,8 @@ function fcOptions(){ return {
   events:fcEvents,
   dayHeaderContent:a=>({html:`<span class="dw">${JOURS[(a.date.getDay()+6)%7]}</span><span class="dn">${a.date.getDate()}</span>`}),
   eventContent:fcEventContent,
-  eventDidMount:a=>a.el.style.setProperty("--c",a.event.extendedProps.c||"#0E6E6E"),
+  eventDidMount:a=>{ const p=a.event.extendedProps; a.el.style.setProperty("--c",p.c||"#0E6E6E");
+    if(p.note) a.el.title=a.event.title+"\n"+p.note; },   // survol (bureau) : le détail du créneau
   eventClick:fcClick,
   select:info=>{ lastSelectAt=Date.now(); cal.unselect();
     if(info.allDay){ modal={kind:"event",isNew:true,data:{id:uid(),nom:"",type:defaultCat(),debut:iso(info.start),fin:iso(addDays(info.end,-1)),note:""}}; return later(render); }
@@ -782,8 +800,10 @@ function modalHTML(){
         <label class="pl-field"><span>Jusqu'au <em>(facultatif — fin du semestre…)</em></span><input id="m-until" class="pl-input" type="date" value="${esc(r.until||"")}"/></label>
       </div>
       <label class="pl-field"><span>Couleur</span><select id="m-cat" class="pl-input"><option value="">Automatique</option>${catKeys().map(k=>`<option${k===s.cat?" selected":""}>${esc(k)}</option>`).join("")}</select></label>
+      <label class="pl-field"><span>Note <em>(facultatif)</em></span><textarea id="m-snote" class="pl-input" rows="2" placeholder="Consignes, matériel, objectif du bloc…">${esc(s.note||"")}</textarea></label>
       <label class="pl-field"><span>Tâche liée <em>(facultatif)</em></span><select id="m-task" class="pl-input"><option value="">— Aucune —</option>${state.tasks.map(t=>`<option value="${t.id}"${t.id===s.taskId?" selected":""}>${esc(t.nom)}</option>`).join("")}</select></label>
       ${weekly&&!modal.isNew?`<p class="pl-note">Les modifications s'appliquent à toute la série.</p>`:""}
+      ${s.plan?`<p class="pl-note">Créneau du planning importé : réimporter le planning le remplacera.</p>`:""}
       <div class="pl-modal-f">${delBtns}
         <div class="pl-spacer"></div><button class="pl-btn ghost" data-action="modal-close">Annuler</button>
         <button class="pl-btn" data-action="save-slot">Enregistrer</button></div>`;
@@ -884,6 +904,7 @@ document.addEventListener("click", e=>{
     case "save-event": { const b={ id:modal.data.id, nom:document.getElementById("m-nom").value.trim(),
         type:document.getElementById("m-type").value, debut:document.getElementById("m-debut").value,
         fin:document.getElementById("m-fin").value, note:document.getElementById("m-note").value };
+      if(modal.data.plan) b.plan=modal.data.plan;
       if(!b.nom||!b.debut) return; if(!b.fin||b.fin<b.debut) b.fin=b.debut;
       state.blocks=state.blocks.some(x=>x.id===b.id)?state.blocks.map(x=>x.id===b.id?b:x):[...state.blocks,b]; modal=null; commit(); break; }
     case "delete-event": state.blocks=state.blocks.filter(x=>x.id!==id); modal=null; commit(); break;
@@ -900,7 +921,8 @@ document.addEventListener("click", e=>{
     case "save-slot": {
       const g=k=>document.getElementById(k);
       const s={ id:modal.data.id, nom:g("m-nom").value.trim(), date:g("m-date").value, start:g("m-start").value, end:g("m-end").value,
-        cat:g("m-cat").value, blockId:g("m-block").value, taskId:g("m-task").value, recur:null };
+        cat:g("m-cat").value, note:g("m-snote").value.trim(), blockId:g("m-block").value, taskId:g("m-task").value, recur:null };
+      if(modal.data.plan) s.plan=modal.data.plan;   // garde l'appartenance au planning importé
       if(!s.nom||!s.date||!s.start) return;
       if(!s.end||s.end<=s.start) s.end=fmtMin(Math.min(toMin(s.start)+60,23*60+59));   // fin invalide → +1 h
       if(g("m-rep").value==="weekly"){
