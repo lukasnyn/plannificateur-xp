@@ -340,12 +340,45 @@ function exportBackup(){
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),1000); flashSaved();
 }
+/* ---------- Imports : jamais de perte silencieuse ---------- */
+// Avant tout import, l'état actuel est gardé à part (SNAP_KEY). Le bouton ↩ permet d'y revenir, et d'annuler l'annulation.
+const SNAP_KEY=KEY+"-avant-import";
+const nombres=x=>`${(x.tasks||[]).length} tâche(s), ${(x.blocks||[]).length} événement(s), ${(x.slots||[]).length} créneau(x)`;
+function saveSnap(label,st){ try{ localStorage.setItem(SNAP_KEY,JSON.stringify({at:new Date().toISOString(),label,state:st})); }catch(e){} }
+function hasSnap(){ try{ return !!localStorage.getItem(SNAP_KEY); }catch(e){ return false; } }
+function fixShape(){
+  state.tasks=state.tasks||[]; state.blocks=state.blocks||[]; state.slots=state.slots||[];
+  if(!state.cats||!Object.keys(state.cats).length) state.cats={...CATEGORIES};
+  if(!state.colors) state.colors={cat:{},urg:{}};
+  if(!state.colors.cat) state.colors.cat={};
+  if(!state.colors.urg) state.colors.urg={};
+}
+function undoImport(){
+  let s=null; try{ s=JSON.parse(localStorage.getItem(SNAP_KEY)||"null"); }catch(e){}
+  if(!s||!s.state){ alert("Rien à annuler : aucune sauvegarde avant import."); return; }
+  if(!confirm(`Revenir à l'état d'avant ${s.label} (${new Date(s.at).toLocaleString("fr-FR")}) ?\n\nTu retrouves : ${nombres(s.state)}.\nL'état actuel (${nombres(state)}) est gardé : le même bouton te permet d'y revenir.`)) return;
+  const cur=state; state=s.state; fixShape();
+  saveSnap("l'annulation",cur); applyTheme(); commit();
+}
+// Fusion d'une sauvegarde classique : ajoute ce qui manque (par id), ne supprime ni ne modifie rien.
+function mergeBackup(d){
+  saveSnap("la fusion d'une sauvegarde",state);
+  const ids=a=>new Set(a.map(x=>x.id)), it=ids(state.tasks), ib=ids(state.blocks), is=ids(state.slots);
+  const nt=(d.tasks||[]).filter(x=>x&&x.id&&!it.has(x.id)), nb=(d.blocks||[]).filter(x=>x&&x.id&&!ib.has(x.id)), ns=(d.slots||[]).filter(x=>x&&x.id&&!is.has(x.id));
+  state.tasks=[...state.tasks,...nt]; state.blocks=[...state.blocks,...nb]; state.slots=[...state.slots,...ns];
+  for(const k in (d.cats||{})) if(state.cats[k]==null) state.cats[k]=d.cats[k];
+  [...nt.map(x=>x.categorie),...nb.map(x=>x.type),...ns.map(x=>x.cat)].filter(Boolean).forEach(k=>{   // anciens exports sans `cats`
+    if(state.cats[k]==null) state.cats[k]=(d.colors&&d.colors.cat&&d.colors.cat[k])||CATEGORIES[k]||"#8A958F"; });
+  commit();
+  alert(`Sauvegarde fusionnée : ${nt.length} tâche(s), ${nb.length} événement(s), ${ns.length} créneau(x) ajouté(s).\n(Le bouton ↩ permet d'annuler.)`);
+}
 // Import « planning » : fusionne sans rien écraser. Les créneaux / événements du planning portent l'étiquette `plan` ;
 // réimporter la même version du planning remplace uniquement ceux-là. Tâches : ajoutées si leur id est inconnu.
 function mergePlan(d){
   const own=x=>x.plan===d.planId, tag=x=>({...x,plan:d.planId});
   if((state.slots.some(own)||state.blocks.some(own)) &&
      !confirm("Ce planning est déjà dans ton planificateur. Le remplacer par la nouvelle version ?\n(Tes tâches et tes propres créneaux ne sont pas touchés ; les modifications faites sur les créneaux du planning seront perdues.)")) return;
+  saveSnap("l'import du planning",state);
   // `planTasks` (et non `tasks`) : une ancienne version de l'app, qui ne connaît pas la fusion, rejette alors le fichier au lieu de proposer un remplacement
   const known=new Set(state.tasks.map(t=>t.id)), newTasks=(d.planTasks||d.tasks||[]).filter(t=>t&&t.id&&!known.has(t.id));
   const slots=(d.slots||[]).map(tag), blocks=(d.blocks||[]).map(tag);
@@ -354,7 +387,7 @@ function mergePlan(d){
   state.tasks=[...state.tasks,...newTasks];
   for(const k in (d.cats||{})) if(state.cats[k]==null) state.cats[k]=d.cats[k];   // ne change jamais une couleur existante
   commit();
-  alert(`Planning « ${d.planName||d.planId} » importé :\n${slots.length} créneaux, ${blocks.length} événement(s), ${newTasks.length} nouvelle(s) tâche(s).`);
+  alert(`Planning « ${d.planName||d.planId} » importé :\n${slots.length} créneaux, ${blocks.length} événement(s), ${newTasks.length} nouvelle(s) tâche(s).\n(Le bouton ↩ permet d'annuler.)`);
 }
 function importBackup(){
   const inp=document.createElement("input"); inp.type="file"; inp.accept="application/json,.json";
@@ -365,14 +398,15 @@ function importBackup(){
       let d; try{ d=JSON.parse(rd.result); }catch(err){ alert("Fichier illisible : "+err.message); return; }
       if(d&&d.merge&&d.planId&&Array.isArray(d.slots)){ mergePlan(d); return; }
       if(!d||typeof d!=="object"||!Array.isArray(d.tasks)){ alert("Ce fichier n'est pas une sauvegarde valide."); return; }
-      if(state.tasks.length && !confirm("Remplacer les données actuelles par cette sauvegarde ?")) return;
+      const vide=!state.tasks.length&&!state.blocks.length&&!state.slots.length;
+      if(!vide){
+        if(confirm(`Fusionner cette sauvegarde (${nombres(d)}) avec tes données actuelles (${nombres(state)}) ?\n\nOK : fusionner, rien n'est supprimé (recommandé).\nAnnuler : autres options.`)){ mergeBackup(d); return; }
+        if(!confirm(`REMPLACER tes données actuelles (${nombres(state)}) par cette sauvegarde (${nombres(d)}) ?\n\nOK : remplacer (le bouton ↩ permettra d'annuler).\nAnnuler : ne rien faire.`)) return;
+        saveSnap("le remplacement par une sauvegarde",state);
+      }
       state={...state, tasks:d.tasks||[], blocks:d.blocks||[], slots:d.slots||[],
         cats:d.cats||state.cats, colors:d.colors||state.colors, theme:d.theme||state.theme };
-      if(!state.cats||!Object.keys(state.cats).length) state.cats={...CATEGORIES};
-      if(!state.colors) state.colors={cat:{},urg:{}};
-      if(!state.colors.cat) state.colors.cat={};
-      if(!state.colors.urg) state.colors.urg={};
-      applyTheme(); commit();
+      fixShape(); applyTheme(); commit();
     };
     rd.readAsText(f);
   });
@@ -422,6 +456,7 @@ function header(){
     <span class="pl-saved">Enregistré</span>
     <button class="pl-icobtn" data-action="export" title="Exporter une sauvegarde (.json)">💾</button>
     <button class="pl-icobtn" data-action="import" title="Importer une sauvegarde (.json)">📂</button>
+    ${hasSnap()?`<button class="pl-icobtn" data-action="undo-import" title="Annuler le dernier import">↩</button>`:""}
     <button class="pl-icobtn" data-action="colors" title="Couleurs">🎨</button>
     <button class="pl-icobtn" data-action="theme" title="Clair / sombre">${state.theme==="dark"?"☀":"☾"}</button>
   </header>`;
@@ -886,6 +921,7 @@ document.addEventListener("click", e=>{
     case "load-samples": sampleData(); commit(); break;
     case "export": exportBackup(); break;
     case "import": importBackup(); break;
+    case "undo-import": undoImport(); break;
 
     case "save-task": { const v=readTaskForm(); if(!v.nom) return;
       if(editTaskId){ state.tasks=state.tasks.map(t=>t.id===editTaskId?{...t,...v,statut:t.statut}:t); editTaskId=null; }
