@@ -54,6 +54,10 @@ html{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%}
 .pl-icobtn{width:36px;height:36px;border-radius:10px;border:1px solid var(--line);background:var(--surface);
   cursor:pointer;font-size:15px;color:var(--ink);transition:.15s}
 .pl-icobtn:hover{border-color:var(--ink)}
+.pl-icobtn{position:relative}
+.pl-icobtn.sy-on::after{content:"";position:absolute;right:3px;top:3px;width:9px;height:9px;border-radius:50%;background:#3F9E68;border:2px solid var(--surface)}
+.pl-icobtn.sy-busy::after{background:#F0A93B}
+.pl-icobtn.sy-offline::after,.pl-icobtn.sy-err::after,.pl-icobtn.sy-auth::after,.pl-icobtn.sy-repo::after,.pl-icobtn.sy-write::after,.pl-icobtn.sy-format::after,.pl-icobtn.sy-version::after,.pl-icobtn.sy-conflit::after{background:#E5484D}
 
 .pl-seed{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted);
   background:var(--surface);border:1px dashed var(--line);padding:10px 14px;border-radius:12px;margin-bottom:14px}
@@ -302,6 +306,9 @@ if(!state.cats){                              // catégories personnalisables (n
   for(const k in state.colors.cat){ if(state.cats[k]!=null) state.cats[k]=state.colors.cat[k]; }  // migre d'anciennes couleurs
 }
 
+if(!state.tomb) state.tomb={};      // suppressions (id -> date), pour la synchronisation
+if(!state.regU) state.regU={};      // dates de modification des couleurs de catégories / urgences
+
 const catColor = k => (state.cats && state.cats[k]) || CATEGORIES[k] || "#8A958F";
 const catKeys = () => Object.keys(state.cats);
 function defaultCat(){ return catKeys()[0] || "Perso"; }
@@ -348,6 +355,7 @@ function saveSnap(label,st){ try{ localStorage.setItem(SNAP_KEY,JSON.stringify({
 function hasSnap(){ try{ return !!localStorage.getItem(SNAP_KEY); }catch(e){ return false; } }
 function fixShape(){
   state.tasks=state.tasks||[]; state.blocks=state.blocks||[]; state.slots=state.slots||[];
+  state.tomb=state.tomb||{}; state.regU=state.regU||{};
   if(!state.cats||!Object.keys(state.cats).length) state.cats={...CATEGORIES};
   if(!state.colors) state.colors={cat:{},urg:{}};
   if(!state.colors.cat) state.colors.cat={};
@@ -417,7 +425,7 @@ function applyTheme(){
   const tc=document.querySelector('meta[name="theme-color"]');   // teinte de la barre de statut iPhone
   if(tc) tc.setAttribute("content", state.theme==="dark"?"#14181A":"#EEF1EF");
 }
-function commit(){ persist(); render(); flashSaved(); }
+function commit(){ stampAll(); persist(); render(); flashSaved(); syncSoon(); }
 function flashSaved(){ const el=document.querySelector(".pl-saved"); if(!el)return; el.classList.add("show");
   clearTimeout(savedTimer); savedTimer=setTimeout(()=>{ const e=document.querySelector(".pl-saved"); if(e)e.classList.remove("show"); },1200); }
 
@@ -454,6 +462,7 @@ function header(){
       <div><h1>Plannificateur&nbsp;XP</h1><p>Tâches priorisées · vue d'ensemble · semaine</p></div></div>
     <nav class="pl-nav">${tabs}</nav>
     <span class="pl-saved">Enregistré</span>
+    <button class="pl-icobtn${sync.on?" sy-on":""} sy-${syncState||"idle"}" data-action="sync-open" title="Synchronisation : ${esc(sync.on?syncLabel():"désactivée")}">⟳</button>
     <button class="pl-icobtn" data-action="export" title="Exporter une sauvegarde (.json)">💾</button>
     <button class="pl-icobtn" data-action="import" title="Importer une sauvegarde (.json)">📂</button>
     ${hasSnap()?`<button class="pl-icobtn" data-action="undo-import" title="Annuler le dernier import">↩</button>`:""}
@@ -861,6 +870,32 @@ function modalHTML(){
       <div class="pl-cgrp"><h4>Urgence</h4>${urgRows}</div>
       <div class="pl-modal-f"><button class="pl-btn danger" data-action="reset-colors">Réinitialiser</button>
         <div class="pl-spacer"></div><button class="pl-btn" data-action="modal-close">Fermer</button></div>`;
+  } else if(modal.kind==="sync"){
+    title="Synchronisation";
+    if(sync.on){
+      body=`<p class="pl-note">Tes appareils échangent leurs données via le dépôt privé <b>${esc(sync.repo)}</b>.<br/>État : <b id="sy-status">${esc(syncLabel())}</b></p>
+        <div class="pl-choice">
+          <button class="pl-btn" data-action="sync-now">Synchroniser maintenant</button>
+          <button class="pl-btn ghost" data-action="sync-copy">Copier le code pour un autre appareil</button>
+          ${localStorage.getItem(SNAP2_KEY)?`<button class="pl-btn ghost" data-action="sync-restore">Restaurer l'état d'avant la dernière synchro</button>`:""}
+          <button class="pl-btn danger" data-action="sync-off">Désactiver sur cet appareil</button>
+        </div>
+        <p class="pl-note">Le code contient ton jeton : ne le partage pas. Chaque enregistrement est gardé dans l'historique du dépôt.</p>
+        <div class="pl-modal-f"><div class="pl-spacer"></div><button class="pl-btn" data-action="modal-close">Fermer</button></div>`;
+    } else {
+      body=`<p class="pl-note">Garde tes appareils à jour tout seuls, via un dépôt GitHub privé.</p>
+        <label class="pl-field"><span>Dépôt</span><input id="sy-repo" class="pl-input" value="${esc(sync.repo||SYNC_REPO)}" autocapitalize="off" autocorrect="off" spellcheck="false"/></label>
+        <label class="pl-field"><span>Jeton GitHub <em>(ou code copié sur un autre appareil)</em></span><input id="sy-token" class="pl-input" type="password" placeholder="github_pat_… ou plx1.…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"/></label>
+        <p class="pl-note" id="sy-err" style="color:#E5484D"></p>
+        <details class="pl-note"><summary>Comment créer le jeton ?</summary>
+          <ol style="margin:8px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:4px">
+            <li>Ouvre <b>github.com/settings/personal-access-tokens/new</b></li>
+            <li>Nom : Plannificateur XP · Expiration : 1 an</li>
+            <li>Repository access : <b>Only select repositories</b>, puis plannificateur-xp-data</li>
+            <li>Permissions, Repository permissions : <b>Contents : Read and write</b></li>
+            <li>Generate token, copie-le (il commence par github_pat_) et colle-le ici</li></ol></details>
+        <div class="pl-modal-f"><div class="pl-spacer"></div><button class="pl-btn ghost" data-action="modal-close">Annuler</button><button class="pl-btn" data-action="sync-on">Activer</button></div>`;
+    }
   }
   return `<div class="pl-backdrop" id="pl-backdrop"><div class="pl-modal">
     <div class="pl-modal-h"><h3>${title}</h3><button class="pl-modal-x" data-action="modal-close">✕</button></div>
@@ -869,6 +904,7 @@ function modalHTML(){
 
 /* ---------- Rendu ---------- */
 function render(){
+  renderPending=false;
   fcSaveScroll();
   const main=view==="taches"?tasksView():view==="mois"?monthView():weekView();
   document.getElementById("app").innerHTML=header()+storageWarn()+seedBar()+`<main>${main}</main>`+modalHTML();
@@ -922,6 +958,15 @@ document.addEventListener("click", e=>{
     case "export": exportBackup(); break;
     case "import": importBackup(); break;
     case "undo-import": undoImport(); break;
+    case "sync-open": modal={kind:"sync"}; render(); break;
+    case "sync-on": { el.disabled=true; el.textContent="Connexion…";
+      syncEnable(document.getElementById("sy-repo").value,document.getElementById("sy-token").value).then(msg=>{
+        if(msg){ const e2=document.getElementById("sy-err"); if(e2) e2.textContent=msg; const b2=document.querySelector('[data-action="sync-on"]'); if(b2){ b2.disabled=false; b2.textContent="Activer"; } }
+        else { modal={kind:"sync"}; render(); } }); break; }
+    case "sync-now": syncNow(); break;
+    case "sync-copy": copySyncCode(); break;
+    case "sync-off": syncOff(); break;
+    case "sync-restore": syncRestore(); break;
 
     case "save-task": { const v=readTaskForm(); if(!v.nom) return;
       if(editTaskId){ state.tasks=state.tasks.map(t=>t.id===editTaskId?{...t,...v,statut:t.statut}:t); editTaskId=null; }
@@ -1000,10 +1045,211 @@ document.addEventListener("change", e=>{
 });
 document.addEventListener("keydown", e=>{ if(e.key==="Escape" && modal) closeModal(); });
 
+/* ---------- Synchronisation Mac / iPhone (dépôt GitHub privé) ---------- */
+// Principe : chaque tâche, événement ou créneau porte `u` (date de sa dernière modification) ; une suppression laisse une
+// « pierre tombale » dans state.tomb. La fusion garde, élément par élément, la version la plus récente : jamais d'écrasement en bloc.
+// Les données vivent dans data.json d'un dépôt privé : chaque synchro y est un commit, donc un historique restaurable.
+const SYNC_KEY=KEY+"-sync", SNAP2_KEY=KEY+"-avant-sync", SYNC_FILE="data.json", SYNC_REPO="lukasnyn/plannificateur-xp-data";
+const COLL=["tasks","blocks","slots"];
+let sync={}; try{ sync=JSON.parse(localStorage.getItem(SYNC_KEY)||"{}")||{}; }catch(e){}
+let syncBusy=false, syncTimer=null, syncPoll=null, syncTick=null, syncState="", renderPending=false;
+const saveSync=()=>{ try{ localStorage.setItem(SYNC_KEY,JSON.stringify(sync)); }catch(e){} };
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const deviceName=()=>{ const ua=navigator.userAgent||""; const d=/iPhone/.test(ua)?"iPhone":/iPad/.test(ua)?"iPad":/Mac/.test(ua)?"Mac":"Appareil";
+  return d+((navigator.standalone||(window.matchMedia&&matchMedia("(display-mode: standalone)").matches))?" (app)":""); };
+
+function canon(v){   // JSON à clés triées : deux objets identiques donnent la même chaîne
+  if(Array.isArray(v)) return "["+v.map(canon).join(",")+"]";
+  if(v&&typeof v==="object") return "{"+Object.keys(v).sort().filter(k=>v[k]!==undefined).map(k=>JSON.stringify(k)+":"+canon(v[k])).join(",")+"}";
+  return JSON.stringify(v);
+}
+function hashStr(s){ let h1=0xdeadbeef,h2=0x41c6ce57; for(let i=0;i<s.length;i++){ const c=s.charCodeAt(i); h1=Math.imul(h1^c,2654435761); h2=Math.imul(h2^c,1597334677); }
+  h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909); h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
+  return (4294967296*(2097151&h2)+(h1>>>0)).toString(36); }
+const itemHash=it=>{ const {u,...rest}=it; return hashStr(canon(rest)); };
+function registry(){ const r={}; for(const k in state.cats) r["cat:"+k]=state.cats[k]; const u=(state.colors&&state.colors.urg)||{}; for(const k in u) r["urg:"+k]=u[k]; return r; }
+
+// Date les changements locaux (comparaison d'empreintes) et note les suppressions. Appelée à chaque commit().
+function stampAll(){
+  if(!sync.on) return false;
+  const now=Date.now(); state.tomb=state.tomb||{}; state.regU=state.regU||{}; sync.fp=sync.fp||{}; sync.cfp=sync.cfp||{};
+  let changed=false; const seen=new Set();
+  for(const c of COLL) for(const it of state[c]){
+    if(!it||!it.id) continue; seen.add(it.id);
+    const h=itemHash(it);
+    if(sync.fp[it.id]!==h){ it.u=now; sync.fp[it.id]=h; delete state.tomb[it.id]; changed=true; }
+  }
+  for(const id of Object.keys(sync.fp)) if(!seen.has(id)){ delete sync.fp[id]; state.tomb[id]=now; changed=true; }
+  const reg=registry();
+  for(const k in reg){ const h=hashStr(String(reg[k]));
+    if(sync.cfp[k]!==h){
+      const dflt=k.startsWith("cat:")?CATEGORIES[k.slice(4)]:k.startsWith("urg:")?(URGENCE[k.slice(4)]||{}).c:undefined;
+      const intacte=state.regU[k]===undefined&&dflt!==undefined&&String(reg[k]).toLowerCase()===String(dflt).toLowerCase();
+      sync.cfp[k]=h; delete state.tomb[k];
+      if(intacte) state.regU[k]=0;                           // couleur d'origine jamais modifiée : aucune date, elle ne peut rien écraser
+      else { state.regU[k]=now; changed=true; }
+    } }
+  for(const k of Object.keys(sync.cfp)) if(!(k in reg)){ delete sync.cfp[k]; delete state.regU[k]; state.tomb[k]=now; changed=true; }
+  if(changed){ sync.dirty=true; sync.rev=(sync.rev||0)+1; }
+  saveSync(); return changed;
+}
+function localData(){ const reg={}, r=registry(); for(const k in r) reg[k]=[r[k],(state.regU||{})[k]||0];
+  return {tasks:state.tasks,blocks:state.blocks,slots:state.slots,reg,tomb:{...(state.tomb||{})}}; }
+// Fusion : pour chaque id, la version la plus récente gagne (égalité : choix déterministe, identique sur tous les appareils) ;
+// une suppression gagne sur une version plus ancienne, une modification postérieure à la suppression ressuscite l'élément.
+function mergeData(L,R){
+  const tomb={...(L.tomb||{})}; for(const k in (R.tomb||{})) tomb[k]=Math.max(tomb[k]||0,R.tomb[k]);
+  const win=(a,b)=>{ if(!a) return b; if(!b) return a; const ua=a.u||0, ub=b.u||0; return ua!==ub?(ua>ub?a:b):(canon(a)>=canon(b)?a:b); };
+  const coll=(l,r)=>{ const m=new Map(); for(const it of (l||[])) if(it&&it.id) m.set(it.id,it); for(const it of (r||[])) if(it&&it.id) m.set(it.id,win(m.get(it.id),it));
+    const out=[]; for(const it of m.values()){ const t=tomb[it.id]; if(t&&t>=(it.u||0)) continue; if(t) delete tomb[it.id]; out.push(it); } return out; };
+  const reg={}, keys=[...Object.keys(L.reg||{}),...Object.keys(R.reg||{})].filter((k,i,a)=>a.indexOf(k)===i);
+  for(const k of keys){ const a=(L.reg||{})[k], b=(R.reg||{})[k];
+    const w=!a?b:!b?a:(a[1]!==b[1]?(a[1]>b[1]?a:b):(String(a[0])>=String(b[0])?a:b));
+    const t=tomb[k]; if(t&&t>=w[1]) continue; if(t) delete tomb[k]; reg[k]=w; }
+  const cut=Date.now()-180*86400000; for(const k in tomb) if(tomb[k]<cut) delete tomb[k];
+  return {tasks:coll(L.tasks,R.tasks),blocks:coll(L.blocks,R.blocks),slots:coll(L.slots,R.slots),reg,tomb};
+}
+const byId=a=>[...a].sort((x,y)=>x.id<y.id?-1:x.id>y.id?1:0);
+const sig=D=>hashStr(canon({t:byId(D.tasks),b:byId(D.blocks),s:byId(D.slots),r:D.reg,z:D.tomb}));
+function parseRemote(txt){
+  let d; try{ d=JSON.parse(txt); }catch(e){ throw {code:"format"}; }
+  if(!d||d.app!=="plannificateur-xp"||!Array.isArray(d.tasks)||!Array.isArray(d.blocks)||!Array.isArray(d.slots)) throw {code:"format"};
+  if((d.schema||1)>1) throw {code:"version"};
+  return {tasks:d.tasks,blocks:d.blocks,slots:d.slots,reg:d.reg||{},tomb:d.tomb||{}};
+}
+function stringifyData(D){   // un élément par ligne : l'historique GitHub reste lisible
+  const arr=a=>"[\n"+a.map(x=>JSON.stringify(x)).join(",\n")+"\n]";
+  return `{\n"app":"plannificateur-xp",\n"schema":1,\n"device":${JSON.stringify(deviceName())},\n"updatedAt":${JSON.stringify(new Date().toISOString())},\n"tasks":${arr(D.tasks)},\n"blocks":${arr(D.blocks)},\n"slots":${arr(D.slots)},\n"reg":${JSON.stringify(D.reg)},\n"tomb":${JSON.stringify(D.tomb)}\n}\n`;
+}
+function applyData(M){
+  state.tasks=M.tasks; state.blocks=M.blocks; state.slots=M.slots; state.tomb=M.tomb;
+  const cats={}, urg={}, regU={};
+  for(const k in M.reg){ const [v,ts]=M.reg[k]; regU[k]=ts; if(k.startsWith("cat:")) cats[k.slice(4)]=v; else if(k.startsWith("urg:")) urg[k.slice(4)]=v; }
+  state.cats=Object.keys(cats).length?cats:{...CATEGORIES}; state.regU=regU;
+  state.colors=state.colors||{cat:{},urg:{}}; state.colors.urg=urg;
+  sync.fp={}; for(const c of COLL) for(const it of state[c]) sync.fp[it.id]=itemHash(it);
+  sync.cfp={}; const r=registry(); for(const k in r) sync.cfp[k]=hashStr(String(r[k]));
+}
+// Filet de sécurité : l'état local juste avant d'appliquer ce qui vient d'un autre appareil
+function saveSnap2(){ try{ localStorage.setItem(SNAP2_KEY,JSON.stringify({at:new Date().toISOString(),state})); }catch(e){} }
+
+const apiBase=()=>sync.api||"https://api.github.com";
+function gh(method,path,body){   // cache:"no-store" : GitHub autorise 60 s de cache navigateur, qui servirait des données périmées
+  return fetch(apiBase()+path,{method,cache:"no-store",headers:{Authorization:"Bearer "+sync.token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28",...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined});
+}
+const b64e=s=>{ const u=new TextEncoder().encode(s); let bin=""; for(let i=0;i<u.length;i+=0x8000) bin+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000)); return btoa(bin); };
+const b64d=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,"")),c=>c.charCodeAt(0)));
+
+const SYNC_TXT={busy:"synchronisation…",offline:"hors ligne",auth:"jeton refusé ou expiré",repo:"dépôt introuvable (ou jeton sans accès)",
+  write:"écriture refusée : le jeton doit avoir « Contents : Read and write »",format:"fichier distant illisible : rien n'est écrasé",
+  version:"données d'une version plus récente : mets l'app à jour",conflit:"conflit persistant, nouvel essai bientôt",err:"erreur"};
+function syncLabel(){ if(!sync.on) return "désactivée";
+  if(syncState==="ok"||!syncState) return sync.last?"synchronisé à "+hm(new Date(sync.last)):"en attente";
+  return (SYNC_TXT[syncState]||"erreur")+(sync.err?" ("+sync.err+")":""); }
+function updateSyncUI(){
+  const b=document.querySelector('[data-action="sync-open"]');
+  if(b){ b.className="pl-icobtn"+(sync.on?" sy-on":"")+" sy-"+(syncState||"idle"); b.title="Synchronisation : "+syncLabel(); }
+  const s=document.getElementById("sy-status"); if(s) s.textContent=syncLabel();
+}
+function setSyncState(st,extra){ syncState=st; sync.err=extra||""; updateSyncUI(); }
+
+function typingNow(){ const a=document.activeElement; return !!(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)&&a.closest&&a.closest("#app")); }
+function renderSoon(){ if(modal||typingNow()) renderPending=true; else render(); }   // jamais pendant que tu tapes
+function flushRender(){ if(renderPending&&!modal&&!typingNow()) render(); }
+document.addEventListener("focusout",()=>setTimeout(flushRender,250));
+
+async function syncNow(){
+  if(!sync.on||!sync.token||syncBusy) return;
+  if(navigator.onLine===false){ setSyncState("offline"); return; }
+  syncBusy=true; setSyncState("busy");
+  try{
+    stampAll();
+    let done=false;
+    for(let n=0;n<4&&!done;n++){
+      if(n) await sleep(700*n);
+      // 1) état du fichier côté GitHub, via la liste du dossier (léger : pas de téléchargement du contenu)
+      const lr=await gh("GET",`/repos/${sync.repo}/contents/`);
+      if(lr.status===401) throw {code:"auth"};
+      if(lr.status===403) throw {code:"auth"};
+      if(lr.status===404) throw {code:"repo"};
+      if(!lr.ok) throw {code:"http",status:lr.status};
+      const list=await lr.json(), entry=Array.isArray(list)?list.find(e=>e.name===SYNC_FILE):null;
+      // 2) contenu distant : seulement s'il a changé depuis la dernière synchro
+      let R=null;
+      if(entry&&entry.sha!==sync.sha){
+        const fr=await gh("GET",`/repos/${sync.repo}/contents/${SYNC_FILE}`);
+        if(fr.status===404) continue;                       // décalage de réplication GitHub : on réessaie
+        if(!fr.ok) throw {code:"http",status:fr.status};
+        const fj=await fr.json(); if(!fj||typeof fj.content!=="string") continue;
+        R=parseRemote(b64d(fj.content));
+      }
+      // 3) fusion avec l'état local FRAIS ; rien d'asynchrone entre ce calcul et son application
+      stampAll();
+      const L=localData(), M=R?mergeData(L,R):L, sL=sig(L), sM=sig(M);
+      if(sM!==sL){ saveSnap2(); applyData(M); persist(); saveSync(); renderSoon(); }
+      // 4) envoi, seulement s'il y a quelque chose que GitHub n'a pas
+      const needPush=!entry||(R?sM!==sig(R):!!sync.dirty);
+      if(needPush){
+        const revAtPush=sync.rev||0;
+        const pr=await gh("PUT",`/repos/${sync.repo}/contents/${SYNC_FILE}`,{
+          message:`Synchro ${deviceName()} ${hm(new Date())} · ${M.tasks.length} tâche(s), ${M.blocks.length} événement(s), ${M.slots.length} créneau(x)`,
+          content:b64e(stringifyData(M)),...(entry?{sha:entry.sha}:{})});
+        if(pr.status===409||pr.status===422) continue;     // quelqu'un a écrit entre-temps : on recommence depuis le début
+        if(pr.status===401) throw {code:"auth"};
+        if(pr.status===403||pr.status===404) throw {code:"write"};
+        if(!pr.ok) throw {code:"http",status:pr.status};
+        const pj=await pr.json(); sync.sha=pj.content.sha; if((sync.rev||0)===revAtPush) sync.dirty=false;
+      } else { sync.sha=entry.sha; if(!R) sync.dirty=false; else if(sM===sig(R)) sync.dirty=false; }
+      done=true;
+    }
+    if(!done) throw {code:"conflit"};
+    sync.last=Date.now(); saveSync(); setSyncState("ok");
+  }catch(e){
+    if(e&&e.code) setSyncState(e.code==="http"?"err":e.code,e.status?"HTTP "+e.status:"");
+    else if(navigator.onLine===false||/fetch|network|load failed|connexion/i.test(String(e&&e.message))) setSyncState("offline");
+    else setSyncState("err",String((e&&e.message)||e).slice(0,60));
+  }finally{
+    syncBusy=false;
+    if(sync.dirty&&(syncState==="ok"||syncState==="offline")) syncSoon(syncState==="ok"?1500:20000);
+  }
+}
+function syncSoon(ms){ if(!sync.on) return; clearTimeout(syncTimer); syncTimer=setTimeout(syncNow,ms||3500); }
+function startSyncLoop(){ clearInterval(syncPoll); clearInterval(syncTick);
+  syncPoll=setInterval(()=>{ if(!document.hidden) syncNow(); },30000); syncTick=setInterval(flushRender,2000); }
+
+async function syncEnable(repoIn,tokenIn){
+  let repo=(repoIn||"").trim().replace(/^https?:\/\/github\.com\//,"").replace(/\.git$/,"").replace(/\/+$/,""), token=(tokenIn||"").trim();
+  if(token.startsWith("plx1.")){ try{ const j=JSON.parse(atob(token.slice(5).replace(/-/g,"+").replace(/_/g,"/"))); repo=j.r||repo; token=j.t; }catch(e){ return "Code illisible."; } }
+  if(!/^[\w.-]+\/[\w.-]+$/.test(repo)) return "Dépôt : écris-le sous la forme proprietaire/depot.";
+  if(!token) return "Colle ton jeton GitHub (ou le code d'un autre appareil).";
+  const api=sync.api;
+  sync={on:true,repo,token,sha:null,fp:{},cfp:{},dirty:true,rev:0,api}; saveSync();
+  await syncNow();
+  if(["auth","repo","write","format","version"].includes(syncState)){ const msg=SYNC_TXT[syncState]; sync={repo,api}; saveSync(); setSyncState(""); return msg; }
+  startSyncLoop(); updateSyncUI(); return "";
+}
+function syncCode(){ return "plx1."+btoa(JSON.stringify({r:sync.repo,t:sync.token})).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,""); }
+async function copySyncCode(){ const code=syncCode(); try{ await navigator.clipboard.writeText(code); alert("Code copié. Sur l'autre appareil : ⟳, puis colle-le dans « Jeton »."); }catch(e){ prompt("Copie ce code :",code); } }
+function syncOff(){
+  if(!confirm("Désactiver la synchronisation sur cet appareil ?\n\nTes données restent ici et sur GitHub ; seul le jeton est effacé de cet appareil.")) return;
+  clearTimeout(syncTimer); clearInterval(syncPoll); clearInterval(syncTick); sync={repo:sync.repo,api:sync.api}; saveSync(); setSyncState(""); modal={kind:"sync"}; render();
+}
+function syncRestore(){
+  let s=null; try{ s=JSON.parse(localStorage.getItem(SNAP2_KEY)||"null"); }catch(e){}
+  if(!s||!s.state){ alert("Aucune sauvegarde d'avant synchro."); return; }
+  if(!confirm(`Restaurer l'état d'avant la synchro du ${new Date(s.at).toLocaleString("fr-FR")} (${nombres(s.state)}) ?\n\nATTENTION : la synchronisation est active, cet état sera aussi renvoyé vers tes autres appareils.`)) return;
+  saveSnap("la restauration d'avant synchro",state); state=s.state; fixShape(); applyTheme(); commit();
+}
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden) syncNow(); });
+window.addEventListener("online",()=>syncNow());
+window.addEventListener("focus",()=>syncNow());
+function syncBoot(){ if(!sync.on) return; startSyncLoop(); updateSyncUI(); syncNow(); }
+
 /* ---------- Démarrage ---------- */
 try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}  // évite l'éviction auto des données
 applyTheme();
 render();
+syncBoot();
 </script>
 </body>
 </html>
