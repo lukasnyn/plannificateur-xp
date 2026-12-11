@@ -51,6 +51,11 @@ html{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%}
 .pl-tab.is-active{background:var(--ink);color:var(--surface)}
 .pl-saved{font-size:11px;color:var(--petrol);opacity:0;transition:.3s;font-weight:600}
 .pl-saved.show{opacity:1}
+.pl-xp{position:relative;display:inline-flex;align-items:center;font-size:12px;font-weight:700;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:0 12px;height:36px;overflow:hidden;white-space:nowrap}
+.pl-xp i{position:absolute;left:0;bottom:0;height:3px;background:#F2A03D;border-radius:0 2px 2px 0}
+.pl-xpchip{font-size:11px;font-weight:700;color:#8a5a00;background:color-mix(in srgb,#F2A03D 22%,var(--tint));padding:3px 9px;border-radius:6px}
+.pl-toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--ink);color:var(--surface);padding:10px 18px;border-radius:12px;font-weight:700;font-size:14px;z-index:90;box-shadow:0 8px 24px rgba(0,0,0,.25);animation:plt 2.6s forwards;pointer-events:none}
+@keyframes plt{0%{opacity:0;transform:translate(-50%,10px)}12%,80%{opacity:1;transform:translate(-50%,0)}100%{opacity:0}}
 .pl-icobtn{width:36px;height:36px;border-radius:10px;border:1px solid var(--line);background:var(--surface);
   cursor:pointer;font-size:15px;color:var(--ink);transition:.15s}
 .pl-icobtn:hover{border-color:var(--ink)}
@@ -307,7 +312,8 @@ if(!state.cats){                              // catégories personnalisables (n
 }
 
 if(!state.tomb) state.tomb={};      // suppressions (id -> date), pour la synchronisation
-if(!state.regU) state.regU={};      // dates de modification des couleurs de catégories / urgences
+if(!state.regU) state.regU={};
+if(!state.xp) state.xp={};          // registre d'XP : id de tâche terminée -> XP gagnés (synchronisé)      // dates de modification des couleurs de catégories / urgences
 
 const catColor = k => (state.cats && state.cats[k]) || CATEGORIES[k] || "#8A958F";
 const catKeys = () => Object.keys(state.cats);
@@ -355,7 +361,7 @@ function saveSnap(label,st){ try{ localStorage.setItem(SNAP_KEY,JSON.stringify({
 function hasSnap(){ try{ return !!localStorage.getItem(SNAP_KEY); }catch(e){ return false; } }
 function fixShape(){
   state.tasks=state.tasks||[]; state.blocks=state.blocks||[]; state.slots=state.slots||[];
-  state.tomb=state.tomb||{}; state.regU=state.regU||{};
+  state.tomb=state.tomb||{}; state.regU=state.regU||{}; state.xp=state.xp||{};
   if(!state.cats||!Object.keys(state.cats).length) state.cats={...CATEGORIES};
   if(!state.colors) state.colors={cat:{},urg:{}};
   if(!state.colors.cat) state.colors.cat={};
@@ -425,7 +431,20 @@ function applyTheme(){
   const tc=document.querySelector('meta[name="theme-color"]');   // teinte de la barre de statut iPhone
   if(tc) tc.setAttribute("content", state.theme==="dark"?"#14181A":"#EEF1EF");
 }
-function commit(){ stampAll(); persist(); render(); flashSaved(); syncSoon(); }
+/* ---------- XP : chaque tâche terminée rapporte 10 x sa note (1 à 10), donc 10 à 100 XP ---------- */
+// Le registre garde l'XP même si la tâche est ensuite supprimée ; repasser une tâche en « à faire » retire son XP (pas de gain en boucle).
+function syncXp(){
+  state.xp=state.xp||{}; let gain=0;
+  for(const t of state.tasks){
+    if(t.statut==="Terminé"){ if(state.xp[t.id]==null){ state.xp[t.id]=scoreOf(t)*10; gain+=state.xp[t.id]; } }
+    else if(state.xp[t.id]!=null) delete state.xp[t.id];
+  }
+  return gain;
+}
+function xpInfo(){ const T=Object.values(state.xp||{}).reduce((a,b)=>a+(+b||0),0), L=Math.floor(Math.sqrt(T/50))+1, lo=50*(L-1)**2, hi=50*L*L;
+  return {T,L,pct:Math.round(100*(T-lo)/(hi-lo)),reste:hi-T}; }
+function showToast(msg){ const e=document.createElement("div"); e.className="pl-toast"; e.textContent=msg; document.body.appendChild(e); setTimeout(()=>e.remove(),2700); }
+function commit(){ const lvl0=xpInfo().L, gain=syncXp(); if(gain>0){ const lv=xpInfo().L; showToast("+"+gain+" XP"+(lv>lvl0?" · niveau "+lv+" !":"")); } stampAll(); persist(); render(); flashSaved(); syncSoon(); }
 function flashSaved(){ const el=document.querySelector(".pl-saved"); if(!el)return; el.classList.add("show");
   clearTimeout(savedTimer); savedTimer=setTimeout(()=>{ const e=document.querySelector(".pl-saved"); if(e)e.classList.remove("show"); },1200); }
 
@@ -461,6 +480,7 @@ function header(){
     <div class="pl-brand">${LOGO_SVG}
       <div><h1>Plannificateur&nbsp;XP</h1><p>Tâches priorisées · vue d'ensemble · semaine</p></div></div>
     <nav class="pl-nav">${tabs}</nav>
+    ${(()=>{const x=xpInfo();return `<span class="pl-xp" title="${x.reste} XP avant le niveau ${x.L+1}">Niv. ${x.L} · ${x.T} XP<i style="width:${x.pct}%"></i></span>`;})()}
     <span class="pl-saved">Enregistré</span>
     <button class="pl-icobtn${sync.on?" sy-on":""} sy-${syncState||"idle"}" data-action="sync-open" title="Synchronisation : ${esc(sync.on?syncLabel():"désactivée")}">⟳</button>
     <button class="pl-icobtn" data-action="export" title="Exporter une sauvegarde (.json)">💾</button>
@@ -569,6 +589,7 @@ function taskCard(t,compact){
         ${chip(t.difficulte,DIFFICULTE[t.difficulte].c)}
         ${chip(t.horizon,HORIZON[t.horizon].c,true)}
         ${t.echeance?chip("⏷ "+shortDate(t.echeance),"#5B6B66",true):""}
+        ${t.statut==="Terminé"&&state.xp&&state.xp[t.id]!=null?`<span class="pl-xpchip">+${state.xp[t.id]} XP</span>`:""}
       </div>
     </div>
     <div class="pl-card-actions">
@@ -1067,7 +1088,7 @@ function hashStr(s){ let h1=0xdeadbeef,h2=0x41c6ce57; for(let i=0;i<s.length;i++
   h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909); h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
   return (4294967296*(2097151&h2)+(h1>>>0)).toString(36); }
 const itemHash=it=>{ const {u,...rest}=it; return hashStr(canon(rest)); };
-function registry(){ const r={}; for(const k in state.cats) r["cat:"+k]=state.cats[k]; const u=(state.colors&&state.colors.urg)||{}; for(const k in u) r["urg:"+k]=u[k]; return r; }
+function registry(){ const r={}; for(const k in state.cats) r["cat:"+k]=state.cats[k]; const u=(state.colors&&state.colors.urg)||{}; for(const k in u) r["urg:"+k]=u[k]; for(const k in (state.xp||{})) r["xp:"+k]=state.xp[k]; return r; }
 
 // Date les changements locaux (comparaison d'empreintes) et note les suppressions. Appelée à chaque commit().
 function stampAll(){
@@ -1123,10 +1144,10 @@ function stringifyData(D){   // un élément par ligne : l'historique GitHub res
 }
 function applyData(M){
   state.tasks=M.tasks; state.blocks=M.blocks; state.slots=M.slots; state.tomb=M.tomb;
-  const cats={}, urg={}, regU={};
-  for(const k in M.reg){ const [v,ts]=M.reg[k]; regU[k]=ts; if(k.startsWith("cat:")) cats[k.slice(4)]=v; else if(k.startsWith("urg:")) urg[k.slice(4)]=v; }
+  const cats={}, urg={}, xp={}, regU={};
+  for(const k in M.reg){ const [v,ts]=M.reg[k]; regU[k]=ts; if(k.startsWith("cat:")) cats[k.slice(4)]=v; else if(k.startsWith("urg:")) urg[k.slice(4)]=v; else if(k.startsWith("xp:")) xp[k.slice(3)]=v; }
   state.cats=Object.keys(cats).length?cats:{...CATEGORIES}; state.regU=regU;
-  state.colors=state.colors||{cat:{},urg:{}}; state.colors.urg=urg;
+  state.colors=state.colors||{cat:{},urg:{}}; state.colors.urg=urg; state.xp=xp;
   sync.fp={}; for(const c of COLL) for(const it of state[c]) sync.fp[it.id]=itemHash(it);
   sync.cfp={}; const r=registry(); for(const k in r) sync.cfp[k]=hashStr(String(r[k]));
 }
